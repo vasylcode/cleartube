@@ -9,7 +9,8 @@ public final class LiveSmoke {
         String html = new String(get("https://www.youtube.com/@Google"), java.nio.charset.StandardCharsets.UTF_8);
         FeedStore.Channel channel = FeedStore.parseChannel("@Google", html);
         if (!"UCK8sQmJBp8GCxrOtXWBpyEA".equals(channel.id)) throw new AssertionError("Wrong channel: " + channel.id);
-        FeedStore.parseFeed(channel, get("https://www.youtube.com/feeds/videos.xml?channel_id=" + channel.id), new KXmlParser());
+        FeedStore.parseFeed(channel, get(FeedStore.feedUrl(channel.id)), new KXmlParser());
+        if (!"Google".equals(channel.name)) throw new AssertionError("Playlist title replaced channel name: " + channel.name);
         if (channel.videos.isEmpty() || channel.videos.size() > 15) throw new AssertionError("Unexpected video count");
         for (FeedStore.Video video : channel.videos) {
             if (video.views < 0) throw new AssertionError("Missing RSS views: " + video.id);
@@ -17,7 +18,7 @@ public final class LiveSmoke {
                 throw new AssertionError("Invalid RSS thumbnail: " + video.thumbnail);
             }
         }
-        System.out.println("Live handle + RSS passed: " + channel.name + ", " + channel.videos.size() + " videos");
+        System.out.println("Live handle + long-video playlist RSS passed: " + channel.name + ", " + channel.videos.size() + " videos");
     }
 
     private static byte[] get(String url) throws Exception {

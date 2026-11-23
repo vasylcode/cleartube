@@ -34,6 +34,33 @@ public class FeedStoreTest {
         assertEquals("2026-01-02T03:04:05+00:00", channel.videos.get(0).published);
     }
 
+    @Test public void feedUrlUsesLongVideoPlaylistWithoutUcPrefix() {
+        assertEquals("https://www.youtube.com/feeds/videos.xml?playlist_id=UULFabcdefghijklmnopqrstuv", FeedStore.feedUrl(ID));
+        assertThrows(IllegalArgumentException.class, () -> FeedStore.feedUrl("UCshort"));
+        assertThrows(IllegalArgumentException.class, () -> FeedStore.feedUrl(null));
+    }
+
+    @Test public void playlistFeedUsesChannelAuthorRatherThanGenericTitle() throws Exception {
+        FeedStore.Channel channel = channel();
+        parse(channel, playlistFeed(entry(1).replace("</entry>", "<author><name>Wrong entry author</name></author></entry>")));
+        assertEquals("Channel & friends", channel.name);
+        assertEquals(1, channel.videos.size());
+        parse(channel, playlistFeed(""));
+        assertEquals("Channel & friends", channel.name);
+        assertTrue(channel.videos.isEmpty());
+    }
+
+    @Test public void invalidPlaylistMetadataDoesNotReplaceCache() {
+        String valid = playlistFeed(entry(1));
+        assertRejectedUnchanged(valid.replace("UULF" + ID.substring(2), "UULF" + OTHER.substring(2)));
+        assertRejectedUnchanged(valid.replace("UULF", "UUSH"));
+        assertRejectedUnchanged(valid.replace("<author><name>Channel &amp; friends</name></author>", ""));
+        assertRejectedUnchanged(valid.replace("Channel &amp; friends", " "));
+        assertRejectedUnchanged(valid.replace("<title>Videos</title>",
+                "<title>Videos</title><yt:playlistId>UULF" + OTHER.substring(2) + "</yt:playlistId>"));
+        assertRejectedUnchanged(valid.replace("<yt:channelId>" + ID, "<yt:channelId>" + OTHER));
+    }
+
     @Test public void sortsNewestFirstDeduplicatesAndKeepsFifteen() throws Exception {
         StringBuilder entries = new StringBuilder();
         for (int day = 1; day <= 18; day++) entries.append(entry(day));
@@ -261,6 +288,12 @@ public class FeedStoreTest {
     private static String feed(String entries) {
         return OPEN + "<title>Channel &amp; friends</title><yt:channelId>" + ID
                 + "</yt:channelId>" + entries + "</feed>";
+    }
+
+    private static String playlistFeed(String entries) {
+        return OPEN + "<title>Videos</title><yt:playlistId>UULF" + ID.substring(2)
+                + "</yt:playlistId><yt:channelId>" + ID + "</yt:channelId>"
+                + "<author><name>Channel &amp; friends</name></author>" + entries + "</feed>";
     }
 
     private static String videoId(int day) {

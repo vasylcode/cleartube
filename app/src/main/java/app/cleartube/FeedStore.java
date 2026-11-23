@@ -225,8 +225,13 @@ public final class FeedStore {
         if (channel == null) throw new IllegalArgumentException("Channel must not be null");
         String requestedId = channel.id;
         requireChannelId(requestedId);
-        byte[] bytes = fetch("https://www.youtube.com/feeds/videos.xml?channel_id=" + requestedId);
+        byte[] bytes = fetch(feedUrl(requestedId));
         parseFeed(channel, bytes, Xml.newPullParser());
+    }
+
+    static String feedUrl(String channelId) {
+        requireChannelId(channelId);
+        return "https://www.youtube.com/feeds/videos.xml?playlist_id=UULF" + channelId.substring(2);
     }
 
     static void parseFeed(Channel channel, byte[] bytes, XmlPullParser parser) throws Exception {
@@ -239,10 +244,10 @@ public final class FeedStore {
         disableFeature(parser, "http://xml.org/sax/features/external-parameter-entities");
         parser.setInput(new ByteArrayInputStream(bytes), null);
         List<Video> videos = new ArrayList<>();
-        String name = null, feedId = null;
+        String name = null, feedId = null, playlistId = null, authorName = null;
         Video current = null;
         boolean mediaGroup = false, mediaCommunity = false;
-        boolean feed = false, ended = false;
+        boolean feed = false, ended = false, feedAuthor = false;
         int event;
         while ((event = parser.nextToken()) != XmlPullParser.END_DOCUMENT) {
             if (event == XmlPullParser.DOCDECL || event == XmlPullParser.ENTITY_REF && parser.getText() == null) {
@@ -256,6 +261,14 @@ public final class FeedStore {
                     feed = true;
                 } else if (depth == 2 && ATOM.equals(ns) && "title".equals(tag)) {
                     name = parser.nextText().trim();
+                } else if (depth == 2 && ATOM.equals(ns) && "author".equals(tag)) {
+                    feedAuthor = true;
+                } else if (depth == 3 && feedAuthor && ATOM.equals(ns) && "name".equals(tag)) {
+                    authorName = parser.nextText().trim();
+                } else if (depth == 2 && YT.equals(ns) && "playlistId".equals(tag)) {
+                    String value = parser.nextText().trim();
+                    if (playlistId != null && !playlistId.equals(value)) throw new IOException("RSS has conflicting playlist IDs");
+                    playlistId = value;
                 } else if (depth == 2 && YT.equals(ns) && "channelId".equals(tag)) {
                     String value = parser.nextText().trim();
                     // Feed-level IDs can omit UC even though entry-level IDs include it.
@@ -281,6 +294,7 @@ public final class FeedStore {
                     }
                 }
             } else if (event == XmlPullParser.END_TAG) {
+                if (parser.getDepth() == 2 && ATOM.equals(parser.getNamespace()) && "author".equals(parser.getName())) feedAuthor = false;
                 if (MEDIA.equals(parser.getNamespace())) {
                     if (parser.getDepth() == 3 && "group".equals(parser.getName())) mediaGroup = false;
                     if (parser.getDepth() == 4 && "community".equals(parser.getName())) mediaCommunity = false;
@@ -297,6 +311,14 @@ public final class FeedStore {
         }
         if (!feed || !ended || name == null || name.isEmpty() || !requestedId.equals(feedId)) {
             throw new IOException("RSS is incomplete or belongs to a different channel");
+        }
+        if (playlistId != null) {
+            if (!("UULF" + requestedId.substring(2)).equals(playlistId)
+                    || authorName == null || authorName.isEmpty()) {
+                throw new IOException("RSS is incomplete or belongs to a different long-video playlist");
+            }
+            // Playlist titles are generic ("Videos"); the feed author is the channel name.
+            name = authorName;
         }
         videos.sort((a, b) -> Instant.parse(b.published).compareTo(Instant.parse(a.published)));
         if (videos.size() > 15) videos = new ArrayList<>(videos.subList(0, 15));
