@@ -36,6 +36,8 @@ public final class MainActivity extends Activity {
     private String selectedChannel = "";
     private int selectedVideo;
     private boolean loaded, refreshing, cacheFailed;
+    private long lastRefresh;
+    private boolean viewportChanged = true;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -56,7 +58,7 @@ public final class MainActivity extends Activity {
         header.addView(title, new LinearLayout.LayoutParams(0, dp(56), 1));
         refresh = icon(R.drawable.ic_refresh, "Refresh all channels");
         refresh.setContentDescription("Refresh all channels");
-        refresh.setOnClickListener(v -> refreshAll());
+        refresh.setOnClickListener(v -> refreshAll(true));
         header.addView(refresh, iconLayout());
         add = icon(R.drawable.ic_add, "Add and manage channels");
         add.setContentDescription("Add and manage channels");
@@ -72,17 +74,29 @@ public final class MainActivity extends Activity {
         horizontal.setFocusable(false);
         root.addView(horizontal, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
+        root.getViewTreeObserver().addOnScrollChangedListener(() -> viewportChanged = true);
+        root.getViewTreeObserver().addOnGlobalLayoutListener(() -> viewportChanged = true);
+        root.getViewTreeObserver().addOnPreDrawListener(() -> {
+            if (viewportChanged && columns != null) {
+                viewportChanged = false;
+                preparePreviews();
+            }
+            return true;
+        });
         worker.execute(() -> {
-            try { data = store.load(); }
+            try {
+                data = store.load();
+                lastRefresh = getPreferences(MODE_PRIVATE).getLong("lastRefresh", 0);
+            }
             catch (Exception e) { cacheFailed = true; message("Cache could not be read. Restart after checking app storage; it has not been overwritten."); }
             publish();
-            runOnUiThread(() -> { loaded = true; refreshAll(); });
+            runOnUiThread(() -> { loaded = true; refreshAll(false); });
         });
     }
 
     @Override protected void onStart() {
         super.onStart();
-        if (loaded) refreshAll();
+        if (loaded) refreshAll(false);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -93,41 +107,145 @@ public final class MainActivity extends Activity {
 
     private void publish() {
         List<FeedStore.Channel> snapshot = new ArrayList<>(data);
+        java.time.Instant now = java.time.Instant.now();
+        List<List<String>> labels = new ArrayList<>();
+        for (FeedStore.Channel channel : snapshot) {
+            List<String> rows = new ArrayList<>();
+            for (FeedStore.Video video : channel.videos) {
+                rows.add((video.views >= 0 ? VideoText.views(video.views) + "   " : "")
+                        + VideoText.posted(video.published, now));
+            }
+            labels.add(rows);
+        }
         runOnUiThread(() -> {
             if (isDestroyed()) return;
+            List<FeedStore.Channel> previous = channels;
             channels = snapshot;
-            renderHome();
+            if (!updateCards(previous, labels)) renderHome(labels);
             if (manager != null && manager.isShowing()) renderManager();
         });
     }
 
-    private void refreshAll() {
-        if (!loaded || refreshing || cacheFailed) return;
+    private void refreshAll(boolean manual) {
+        if (!loaded || refreshing || cacheFailed || channels.isEmpty() || isDestroyed()
+                || !FeedRefresh.due(System.currentTimeMillis(), lastRefresh, manual)) return;
         refreshing = true;
         refresh.setEnabled(false);
         progress.setVisibility(View.VISIBLE);
         progress.setIndeterminate(true);
         worker.execute(() -> {
-            int failures = 0;
             int total = data.size();
-            for (int i = 0; i < total; i++) {
-                FeedStore.Channel old = data.get(i);
-                FeedStore.Channel fresh = new FeedStore.Channel();
-                fresh.id = old.id; fresh.handle = old.handle; fresh.name = old.name;
-                try { store.refresh(fresh); data.set(i, fresh); }
-                catch (Exception e) { failures++; }
-                int done = i + 1;
-                runOnUiThread(() -> { progress.setIndeterminate(false); progress.setMax(total); progress.setProgress(done); });
+            try {
+                int failures = FeedRefresh.run(data, store::refresh, done -> runOnUiThread(() -> {
+                    progress.setIndeterminate(false);
+                    progress.setMax(total);
+                    progress.setProgress(done);
+                }));
+                if (failures < total) {
+                    publish();
+                    store.save(data);
+                    long completed = System.currentTimeMillis();
+                    getPreferences(MODE_PRIVATE).edit().putLong("lastRefresh", completed).apply();
+                    runOnUiThread(() -> lastRefresh = completed);
+                }
+                if (failures > 0) message("Could not refresh " + failures + " channel(s). Cached videos were kept.");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception e) {
+                message("Could not save feed cache: " + e.getMessage());
+            } finally {
+                runOnUiThread(() -> { refreshing = false; refresh.setEnabled(true); progress.setVisibility(View.INVISIBLE); });
             }
-            try { if (total > 0) store.save(data); }
-            catch (Exception e) { message("Could not save feed cache: " + e.getMessage()); }
-            publish();
-            if (failures > 0) message("Could not refresh " + failures + " channel(s). Cached videos were kept.");
-            runOnUiThread(() -> { refreshing = false; refresh.setEnabled(true); progress.setVisibility(View.INVISIBLE); });
         });
     }
 
-    private void renderHome() {
+    // Load the viewport first, then one neighboring column and row in each direction.
+    private void preparePreviews() {
+        int left = horizontal.getScrollX(), right = left + horizontal.getWidth();
+        List<Thumbnails.Preview> nearby = new ArrayList<>();
+        for (int c = 0; c < cards.size(); c++) {
+            LinearLayout column = (LinearLayout) columns.getChildAt(c);
+            ScrollView scroll = (ScrollView) column.getChildAt(1);
+            int top = scroll.getScrollY(), bottom = top + scroll.getHeight();
+            boolean visible = column.getRight() > left && column.getLeft() < right;
+            boolean adjacent = column.getRight() + column.getWidth() > left
+                    && column.getLeft() - column.getWidth() < right;
+            for (View view : cards.get(c)) {
+                if (!(view instanceof VideoCard)) continue;
+                Thumbnails.Preview preview = ((VideoCard) view).preview;
+                if (visible && view.getBottom() > top && view.getTop() < bottom) preview.visible(true);
+                else if (adjacent && view.getBottom() + view.getHeight() > top
+                        && view.getTop() - view.getHeight() < bottom) nearby.add(preview);
+                else preview.visible(false);
+            }
+        }
+        for (Thumbnails.Preview preview : nearby) preview.visible(true);
+    }
+
+    // Keep scroll positions, focus and decoded previews when refreshing the same channels.
+    private boolean updateCards(List<FeedStore.Channel> previous, List<List<String>> labels) {
+        if (channels.isEmpty() || previous.size() != channels.size()) return false;
+        for (int i = 0; i < channels.size(); i++) {
+            FeedStore.Channel old = previous.get(i), fresh = channels.get(i);
+            if (!old.id.equals(fresh.id) || old.videos.size() != fresh.videos.size()) return false;
+        }
+        for (int i = 0; i < channels.size(); i++) {
+            FeedStore.Channel fresh = channels.get(i);
+            if (!previous.get(i).name.equals(fresh.name)) {
+                LinearLayout column = (LinearLayout) columns.getChildAt(i);
+                ((TextView) column.getChildAt(0)).setText(fresh.name);
+            }
+            for (int row = 0; row < fresh.videos.size(); row++) {
+                VideoCard card = (VideoCard) cards.get(i).get(row);
+                card.bind(fresh.videos.get(row), labels.get(i).get(row));
+            }
+        }
+        return true;
+    }
+
+    private final class VideoCard extends LinearLayout {
+        private final Thumbnails.Preview preview = thumbnails.image(MainActivity.this);
+        private final TextView title = label("", 16), metadata = label("", 12);
+        private FeedStore.Video video;
+
+        VideoCard() {
+            super(MainActivity.this);
+            setOrientation(VERTICAL);
+            setFocusable(true);
+            setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
+            setPadding(dp(8), dp(8), dp(8), dp(10));
+            addView(preview, new LayoutParams(-1, dp(154)));
+            title.setMaxLines(2);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            addView(title, new LayoutParams(-1, dp(48)));
+            metadata.setSingleLine(true);
+            metadata.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            metadata.setCompoundDrawablePadding(dp(5));
+            addView(metadata);
+            setOnClickListener(v -> startActivity(new Intent(MainActivity.this, PlayerActivity.class)
+                    .putExtra("video", video.id)));
+            style(this, false);
+        }
+
+        void bind(FeedStore.Video next, String info) {
+            FeedStore.Video old = video;
+            video = next;
+            if (old == null || !old.thumbnail.equals(next.thumbnail)) preview.bind(next.thumbnail);
+            if (old == null || !old.title.equals(next.title)) title.setText(next.title);
+            if (old == null || (old.views >= 0) != (next.views >= 0)) {
+                metadata.setCompoundDrawablesWithIntrinsicBounds(next.views >= 0 ? R.drawable.ic_views : 0, 0, 0, 0);
+                for (Drawable d : metadata.getCompoundDrawables()) if (d != null) d.setTint(metadata.getCurrentTextColor());
+            }
+            if (!info.contentEquals(metadata.getText())) metadata.setText(info);
+            if (old == null || !old.title.equals(next.title) || old.views != next.views
+                    || !old.published.equals(next.published)) {
+                setContentDescription(next.title + (next.views >= 0 ? ". " + next.views + " views" : "")
+                        + ". " + next.published.substring(0, 10));
+            }
+        }
+    }
+
+    private void renderHome(List<List<String>> labels) {
         boolean hadCardFocus = false;
         for (List<View> list : cards) for (View b : list) if (b.hasFocus()) hadCardFocus = true;
         horizontal.removeAllViews();
@@ -164,7 +282,7 @@ public final class MainActivity extends Activity {
                 Button empty = button("No cached videos. Try Refresh.");
                 videos.addView(empty, new LinearLayout.LayoutParams(-1, dp(100)));
                 list.add(empty);
-                empty.setOnClickListener(v -> refreshAll());
+                empty.setOnClickListener(v -> refreshAll(true));
                 empty.setOnFocusChangeListener((v, focused) -> {
                     style(empty, focused);
                     if (focused) { selectedChannel = channel.id; selectedVideo = 0; }
@@ -183,31 +301,12 @@ public final class MainActivity extends Activity {
             for (int r = 0; r < channel.videos.size(); r++) {
                 final int row = r;
                 FeedStore.Video video = channel.videos.get(r);
-                LinearLayout card = vertical();
-                card.setId(View.generateViewId());
-                card.setFocusable(true); card.setClickable(true);
-                card.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-                card.setPadding(dp(8), dp(8), dp(8), dp(10));
-                card.addView(thumbnails.image(this, video.thumbnail), new LinearLayout.LayoutParams(-1, dp(154)));
-                TextView videoTitle = label(video.title, 16);
-                videoTitle.setMaxLines(2); videoTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                card.addView(videoTitle, new LinearLayout.LayoutParams(-1, dp(48)));
-                String posted = VideoText.posted(video.published, java.time.Instant.now());
-                TextView metadata = label((video.views >= 0 ? VideoText.views(video.views) + "   " : "") + posted, 12);
-                metadata.setSingleLine(true);
-                metadata.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                if (video.views >= 0) {
-                    metadata.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_views, 0, 0, 0);
-                    metadata.setCompoundDrawablePadding(dp(5));
-                }
-                card.addView(metadata);
-                card.setContentDescription(video.title + (video.views >= 0 ? ". " + video.views + " views" : "") + ". " + posted);
-                style(card, false);
+                VideoCard card = new VideoCard();
+                card.bind(video, labels.get(c).get(r));
                 LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(-1, -2);
                 vp.setMargins(dp(3), dp(3), dp(3), dp(10));
                 videos.addView(card, vp);
                 list.add(card);
-                card.setOnClickListener(v -> startActivity(new Intent(this, PlayerActivity.class).putExtra("video", video.id)));
                 card.setOnFocusChangeListener((v, focused) -> {
                     style(card, focused);
                     if (focused) {

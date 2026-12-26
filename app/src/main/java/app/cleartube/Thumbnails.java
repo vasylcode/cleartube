@@ -1,21 +1,31 @@
 package app.cleartube;
 
 import android.content.Context;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
+import android.graphics.*;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.LruCache;
-import android.widget.ImageView;
+import android.view.View;
 import java.io.*;
 import java.net.*;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ConcurrentHashMap;
 
 final class Thumbnails {
-    private final ExecutorService worker = Executors.newFixedThreadPool(2);
+    private final ExecutorService worker = Executors.newFixedThreadPool(4);
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Set<String> pending = new HashSet<>();
+    private final Set<String> wanted = ConcurrentHashMap.newKeySet();
+    private final Map<String, Bitmap> ready = new HashMap<>();
+    private final Set<Preview> active = new HashSet<>();
     private final LruCache<String, Bitmap> memory = new LruCache<>(8 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
     };
@@ -27,33 +37,95 @@ final class Thumbnails {
         worker.execute(() -> { directory.mkdirs(); trim(); });
     }
 
-    ImageView image(Context context, String url) { return new Preview(context, url); }
+    Preview image(Context context) { return new Preview(context); }
 
-    private final class Preview extends ImageView {
-        private final String url;
-        private boolean requested;
-        Preview(Context context, String url) {
-            super(context); this.url = url;
-            setScaleType(ScaleType.CENTER_CROP);
+    // Draw into fixed bounds: a new bitmap never requests layout of the whole grid.
+    final class Preview extends View {
+        private String url = "";
+        private Bitmap bitmap;
+        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final Rect source = new Rect(), destination = new Rect();
+        Preview(Context context) {
+            super(context);
             setBackgroundColor(0xFF18211C);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
+        void bind(String address) {
+            if (active.contains(this)) release();
+            url = address;
+            bitmap = null;
+            if (active.contains(this)) request(this);
+            invalidate();
+        }
+        void visible(boolean visible) {
+            if (visible) {
+                if (active.add(this)) request(this);
+            } else if (active.remove(this)) {
+                release();
+                bitmap = null;
+                invalidate();
+            }
+        }
+        private void release() {
+            for (Preview other : active) if (other != this && other.url.equals(url)) return;
+            wanted.remove(url);
+        }
+        @Override protected void onDetachedFromWindow() {
+            visible(false);
+            super.onDetachedFromWindow();
+        }
         @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            // Clipped-offscreen cards do not start downloads until they are drawn.
-            if (requested || closed || url.isEmpty()) return;
-            requested = true;
-            Bitmap cached = memory.get(url);
-            if (cached != null) { setImageBitmap(cached); return; }
-            worker.execute(() -> {
-                Bitmap bitmap = load(url);
-                if (bitmap != null && !closed) {
-                    memory.put(url, bitmap);
-                    post(() -> { if (!closed) setImageBitmap(bitmap); });
-                }
-            });
+            if (bitmap == null || getWidth() == 0 || getHeight() == 0) return;
+            int w = bitmap.getWidth(), h = bitmap.getHeight();
+            int dx = Math.max(0, (w - h * getWidth() / getHeight()) / 2);
+            int dy = Math.max(0, (h - w * getHeight() / getWidth()) / 2);
+            source.set(dx, dy, w - dx, h - dy);
+            destination.set(0, 0, getWidth(), getHeight());
+            canvas.drawBitmap(bitmap, source, destination, paint);
         }
     }
+
+    private void request(Preview preview) {
+        String url = preview.url;
+        if (closed || url.isEmpty()) return;
+        wanted.add(url);
+        preview.bitmap = memory.get(url);
+        if (preview.bitmap != null) { preview.invalidate(); return; }
+        if (ready.containsKey(url) || !pending.add(url)) return;
+        worker.execute(() -> {
+            boolean skipped = !wanted.contains(url);
+            Bitmap bitmap = skipped ? null : load(url);
+            if (bitmap != null) bitmap.prepareToDraw();
+            if (!closed) main.post(() -> {
+                if (closed) return;
+                pending.remove(url);
+                if (skipped && wanted.contains(url)) {
+                    for (Preview current : active) if (current.url.equals(url)) request(current);
+                }
+                if (bitmap != null) {
+                    if (ready.isEmpty()) main.postDelayed(flush, 160);
+                    ready.put(url, bitmap);
+                }
+                if (pending.isEmpty() || ready.size() >= 8) {
+                    main.removeCallbacks(flush);
+                    flush.run();
+                }
+            });
+        });
+    }
+
+    // Present completed previews together, with a short deadline for slow connections.
+    private final Runnable flush = () -> {
+        for (Map.Entry<String, Bitmap> entry : ready.entrySet()) memory.put(entry.getKey(), entry.getValue());
+        for (Preview preview : active) {
+            Bitmap image = ready.get(preview.url);
+            if (image != null) {
+                preview.bitmap = image;
+                preview.invalidate();
+            }
+        }
+        ready.clear();
+    };
 
     private Bitmap load(String address) {
         try {
@@ -77,6 +149,7 @@ final class Thumbnails {
                         bytes = out.toByteArray();
                     }
                 } finally { connection.disconnect(); }
+                if (!directory.isDirectory()) directory.mkdirs();
                 File temp = new File(directory, key + "." + Thread.currentThread().getId() + ".tmp");
                 try (FileOutputStream out = new FileOutputStream(temp)) { out.write(bytes); }
                 temp.renameTo(file); trim();
@@ -98,5 +171,13 @@ final class Thumbnails {
         for (int i = 0; i < files.length - 150; i++) files[i].delete();
     }
 
-    void close() { closed = true; worker.shutdownNow(); memory.evictAll(); }
+    void close() {
+        closed = true;
+        worker.shutdownNow();
+        main.removeCallbacksAndMessages(null);
+        active.clear();
+        wanted.clear();
+        ready.clear();
+        memory.evictAll();
+    }
 }
