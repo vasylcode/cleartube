@@ -27,7 +27,13 @@ public final class MainActivity extends Activity {
     private LinearLayout root, columns, managerRows;
     private HorizontalScrollView horizontal;
     private ProgressBar progress;
-    private Button refresh, add;
+    private Button refresh, add, bell;
+    private TextView badge, caughtUp;
+    private GridView grid;
+    private final PendingAdapter adapter = new PendingAdapter();
+    private List<NewVideos.Item> pending = new ArrayList<>();
+    private List<List<String>> cardLabels = new ArrayList<>();
+    private boolean newOnly;
     private EditText input;
     private Button submit;
     private AlertDialog manager;
@@ -56,6 +62,40 @@ public final class MainActivity extends Activity {
         title.setPadding(dp(8), 0, 0, 0);
         title.setTypeface(null, Typeface.BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, dp(56), 1));
+        newOnly = getPreferences(MODE_PRIVATE).getBoolean("newOnly", false);
+        FrameLayout toggle = new FrameLayout(this);
+        bell = icon(R.drawable.ic_new_videos, "New videos");
+        toggle.addView(bell, new FrameLayout.LayoutParams(-1, -1));
+        badge = label("", 10);
+        badge.setGravity(Gravity.CENTER);
+        badge.setTextColor(0xFF10291E);
+        badge.setPadding(dp(4), 0, dp(4), 0);
+        badge.setMinWidth(dp(17));
+        GradientDrawable pill = new GradientDrawable();
+        pill.setCornerRadius(dp(9));
+        pill.setColor(0xFFA7E8CB);
+        badge.setBackground(pill);
+        toggle.addView(badge, new FrameLayout.LayoutParams(-2, dp(17), Gravity.TOP | Gravity.END));
+        header.addView(toggle, iconLayout());
+        updateBell();
+        bell.setOnClickListener(v -> {
+            newOnly = !newOnly;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("newOnly", newOnly).apply();
+            updateBell();
+            if (newOnly) {
+                horizontal.removeAllViews();
+                cards.clear();
+                columns = null;
+                showGrid(pending);
+            } else {
+                grid.setVisibility(View.GONE);
+                caughtUp.setVisibility(View.GONE);
+                grid.setAdapter(null);
+                horizontal.setVisibility(View.VISIBLE);
+                renderHome(cardLabels);
+            }
+            bell.requestFocus();
+        });
         refresh = icon(R.drawable.ic_refresh, "Refresh all channels");
         refresh.setContentDescription("Refresh all channels");
         refresh.setOnClickListener(v -> refreshAll(true));
@@ -73,6 +113,37 @@ public final class MainActivity extends Activity {
         horizontal.setSmoothScrollingEnabled(true);
         horizontal.setFocusable(false);
         root.addView(horizontal, new LinearLayout.LayoutParams(-1, 0, 1));
+        grid = new GridView(this);
+        grid.setNumColumns(3);
+        grid.setHorizontalSpacing(dp(16));
+        grid.setVerticalSpacing(dp(12));
+        grid.setPadding(dp(4), dp(14), dp(4), dp(8));
+        grid.setVerticalScrollBarEnabled(false);
+        grid.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        grid.setOnItemClickListener((parent, view, position, id) -> openVideo(pending.get(position).video));
+        grid.setRecyclerListener(view -> ((VideoCard) view).preview.visible(false));
+        grid.setOnFocusChangeListener((v, focus) -> {
+            if (grid.getSelectedView() != null) style(grid.getSelectedView(), focus);
+        });
+        grid.setOnKeyListener((v, key, event) -> key == KeyEvent.KEYCODE_DPAD_UP
+                && event.getAction() == KeyEvent.ACTION_DOWN && grid.getSelectedItemPosition() < 3
+                && bell.requestFocus());
+        root.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+        caughtUp = label("You're all caught up.", 20);
+        caughtUp.setGravity(Gravity.CENTER);
+        root.addView(caughtUp, new LinearLayout.LayoutParams(-1, 0, 1));
+        grid.setVisibility(View.GONE);
+        caughtUp.setVisibility(View.GONE);
+        View.OnKeyListener headerDown = (v, key, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN || key != KeyEvent.KEYCODE_DPAD_DOWN) return false;
+            if (newOnly) {
+                if (!pending.isEmpty()) grid.requestFocus();
+            } else focusColumn(selectedIndex(), selectedVideo);
+            return true;
+        };
+        bell.setOnKeyListener(headerDown);
+        refresh.setOnKeyListener(headerDown);
+        add.setOnKeyListener(headerDown);
         setContentView(root);
         root.getViewTreeObserver().addOnScrollChangedListener(() -> viewportChanged = true);
         root.getViewTreeObserver().addOnGlobalLayoutListener(() -> viewportChanged = true);
@@ -107,6 +178,7 @@ public final class MainActivity extends Activity {
 
     private void publish() {
         List<FeedStore.Channel> snapshot = new ArrayList<>(data);
+        List<NewVideos.Item> items = NewVideos.collect(snapshot);
         java.time.Instant now = java.time.Instant.now();
         List<List<String>> labels = new ArrayList<>();
         for (FeedStore.Channel channel : snapshot) {
@@ -121,9 +193,82 @@ public final class MainActivity extends Activity {
             if (isDestroyed()) return;
             List<FeedStore.Channel> previous = channels;
             channels = snapshot;
-            if (!updateCards(previous, labels)) renderHome(labels);
+            cardLabels = labels;
+            if (newOnly) showGrid(items);
+            else {
+                pending = items;
+                if (!updateCards(previous, labels)) renderHome(labels);
+            }
+            updateBell();
             if (manager != null && manager.isShowing()) renderManager();
         });
+    }
+
+    private void updateBell() {
+        int count = pending.size();
+        badge.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
+        badge.setText(count > 99 ? "99+" : Integer.toString(count));
+        bell.setSelected(newOnly);
+        bell.setContentDescription("New videos, " + (newOnly ? "on" : "off") + ", " + count + " pending");
+        style(bell, bell.hasFocus());
+    }
+
+    private void showGrid(List<NewVideos.Item> items) {
+        boolean focused = grid.hasFocus();
+        int index = grid.getSelectedItemPosition();
+        if (index >= 0 && index < pending.size()) {
+            String id = pending.get(index).video.id;
+            for (int i = 0; i < items.size(); i++) {
+                if (items.get(i).video.id.equals(id)) { index = i; break; }
+            }
+        }
+        pending = items;
+        horizontal.setVisibility(View.GONE);
+        if (grid.getAdapter() == null) grid.setAdapter(adapter);
+        else adapter.notifyDataSetChanged();
+        grid.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
+        caughtUp.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
+        caughtUp.setText(cacheFailed ? "Local cache unavailable." : channels.isEmpty()
+                ? "Add a channel with + to get started." : "You're all caught up.");
+        if (items.isEmpty()) {
+            if (focused || !loaded) bell.requestFocus();
+        } else {
+            grid.setSelection(Math.max(0, Math.min(index, items.size() - 1)));
+            if (focused || !loaded) grid.requestFocus();
+        }
+    }
+
+    private void openVideo(FeedStore.Video video) {
+        startActivity(new Intent(this, PlayerActivity.class).putExtra("video", video.id));
+        worker.execute(() -> {
+            if (!NewVideos.opened(data, video.id)) return;
+            List<NewVideos.Item> items = NewVideos.collect(data);
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                if (newOnly) showGrid(items); else pending = items;
+                updateBell();
+            });
+            try { store.save(data); }
+            catch (Exception e) { message("Could not save new videos."); }
+        });
+    }
+
+    private final class PendingAdapter extends BaseAdapter {
+        @Override public int getCount() { return pending.size(); }
+        @Override public NewVideos.Item getItem(int position) { return pending.get(position); }
+        @Override public long getItemId(int position) { return position; }
+        @Override public View getView(int position, View recycled, android.view.ViewGroup parent) {
+            NewVideos.Item item = getItem(position);
+            VideoCard card = recycled == null ? new VideoCard(true) : (VideoCard) recycled;
+            FeedStore.Channel channel = channels.get(item.channel);
+            String name = channel.name.isEmpty() ? channel.handle : channel.name;
+            card.byline.setText(name);
+            card.bind(item.video, cardLabels.get(item.channel).get(item.row));
+            card.setContentDescription(name + ". " + item.video.title + ". " + card.metadata.getText());
+            card.preview.visible(true);
+            style(card, grid.hasFocus() && grid.getSelectedItemPosition() == position);
+            return card;
+        }
     }
 
     private void refreshAll(boolean manual) {
@@ -206,25 +351,37 @@ public final class MainActivity extends Activity {
     private final class VideoCard extends LinearLayout {
         private final Thumbnails.Preview preview = thumbnails.image(MainActivity.this);
         private final TextView title = label("", 16), metadata = label("", 12);
+        private final TextView byline;
         private FeedStore.Video video;
 
-        VideoCard() {
+        VideoCard(boolean inGrid) {
             super(MainActivity.this);
             setOrientation(VERTICAL);
-            setFocusable(true);
+            setFocusable(!inGrid);
             setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
             setPadding(dp(8), dp(8), dp(8), dp(10));
             addView(preview, new LayoutParams(-1, dp(154)));
             title.setMaxLines(2);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             addView(title, new LayoutParams(-1, dp(48)));
+            byline = inGrid ? label("", 14) : null;
+            if (inGrid) {
+                byline.setSingleLine(true);
+                byline.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                byline.setTypeface(null, Typeface.BOLD);
+                addView(byline, new LayoutParams(-1, dp(22)));
+            }
             metadata.setSingleLine(true);
             metadata.setEllipsize(android.text.TextUtils.TruncateAt.END);
             metadata.setCompoundDrawablePadding(dp(5));
             addView(metadata);
-            setOnClickListener(v -> startActivity(new Intent(MainActivity.this, PlayerActivity.class)
-                    .putExtra("video", video.id)));
+            if (!inGrid) setOnClickListener(v -> openVideo(video));
             style(this, false);
+        }
+
+        @Override public void setSelected(boolean selected) {
+            super.setSelected(selected);
+            if (byline != null) style(this, selected && grid.hasFocus());
         }
 
         void bind(FeedStore.Video next, String info) {
@@ -294,14 +451,14 @@ public final class MainActivity extends Activity {
                         if (target >= 0 && target < cards.size()) focusColumn(target, 0);
                         return true;
                     }
-                    if (key == KeyEvent.KEYCODE_DPAD_UP) { refresh.requestFocus(); return true; }
+                    if (key == KeyEvent.KEYCODE_DPAD_UP) { bell.requestFocus(); return true; }
                     return key == KeyEvent.KEYCODE_DPAD_DOWN;
                 });
             }
             for (int r = 0; r < channel.videos.size(); r++) {
                 final int row = r;
                 FeedStore.Video video = channel.videos.get(r);
-                VideoCard card = new VideoCard();
+                VideoCard card = new VideoCard(false);
                 card.bind(video, labels.get(c).get(r));
                 LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(-1, -2);
                 vp.setMargins(dp(3), dp(3), dp(3), dp(10));
@@ -322,7 +479,7 @@ public final class MainActivity extends Activity {
                         return true;
                     }
                     if (key == KeyEvent.KEYCODE_DPAD_UP) {
-                        if (row == 0) refresh.requestFocus(); else list.get(row - 1).requestFocus();
+                        if (row == 0) bell.requestFocus(); else list.get(row - 1).requestFocus();
                         return true;
                     }
                     if (key == KeyEvent.KEYCODE_DPAD_DOWN) {
@@ -334,19 +491,13 @@ public final class MainActivity extends Activity {
             }
         }
         final boolean restore = hadCardFocus || getCurrentFocus() == null;
+        LinearLayout rendered = columns;
         horizontal.post(() -> {
+            if (columns != rendered) return;
             int index = selectedIndex();
             if (restore) focusColumn(index, selectedVideo);
             else horizontal.scrollTo(columns.getChildAt(index).getLeft(), 0);
         });
-        View.OnKeyListener headerDown = (v, key, event) -> {
-            if (event.getAction() == KeyEvent.ACTION_DOWN && key == KeyEvent.KEYCODE_DPAD_DOWN) {
-                focusColumn(selectedIndex(), selectedVideo); return true;
-            }
-            return false;
-        };
-        refresh.setOnKeyListener(headerDown);
-        add.setOnKeyListener(headerDown);
     }
 
     private int selectedIndex() {
@@ -484,6 +635,11 @@ public final class MainActivity extends Activity {
         boolean danger = Boolean.TRUE.equals(b.getTag(R.id.destructive));
         bg.setColor(danger ? (focus ? 0xFFF0AAAA : 0xFF4B2929) : focus ? Color.rgb(167, 232, 203) : Color.rgb(31, 40, 35));
         int color = focus ? Color.rgb(10, 29, 20) : Color.rgb(228, 237, 231);
+        if (b == bell && newOnly) {
+            bg.setColor(focus ? 0xFF5DDDA6 : 0xFF205840);
+            bg.setStroke(dp(2), focus ? Color.WHITE : 0xFFA7E8CB);
+            if (!focus) color = 0xFFA7E8CB;
+        }
         if (b instanceof TextView) {
             TextView text = (TextView) b; text.setTextColor(color);
             for (Drawable d : text.getCompoundDrawables()) if (d != null) d.setTint(color);

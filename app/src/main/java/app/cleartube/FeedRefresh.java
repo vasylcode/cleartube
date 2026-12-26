@@ -26,6 +26,7 @@ final class FeedRefresh {
                     fresh.handle = old.handle;
                     fresh.name = old.name;
                     fetch.refresh(fresh);
+                    NewVideos.merge(old, fresh);
                     return () -> channels.set(slot, fresh);
                 });
             }

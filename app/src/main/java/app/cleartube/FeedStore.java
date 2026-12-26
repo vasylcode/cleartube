@@ -21,6 +21,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -44,6 +46,8 @@ public final class FeedStore {
     public static class Channel {
         public String id, handle, name;
         public List<Video> videos = new ArrayList<>();
+        boolean hasBaseline;
+        final Set<String> pending = new HashSet<>();
     }
 
     public static class Video {
@@ -94,8 +98,10 @@ public final class FeedStore {
                 requireVideo(video);
                 video.views = nonnegative(entry.optString("views", ""), -1);
                 video.thumbnail = thumbnail(entry.optString("thumbnail", ""), video.id);
+                if (entry.optBoolean("pending")) channel.pending.add(video.id);
                 channel.videos.add(video);
             }
+            channel.hasBaseline = item.optBoolean("hasBaseline", !channel.videos.isEmpty());
             result.add(channel);
         }
         return result;
@@ -112,6 +118,7 @@ public final class FeedStore {
             item.put("id", channel.id);
             item.put("handle", text(channel.handle));
             item.put("name", text(channel.name));
+            item.put("hasBaseline", channel.hasBaseline || !channel.videos.isEmpty());
             JSONArray videos = new JSONArray();
             for (Video video : channel.videos) {
                 requireVideo(video);
@@ -121,6 +128,7 @@ public final class FeedStore {
                 entry.put("published", video.published);
                 entry.put("views", video.views);
                 entry.put("thumbnail", thumbnail(video.thumbnail, video.id));
+                if (channel.pending.contains(video.id)) entry.put("pending", true);
                 videos.put(entry);
             }
             item.put("videos", videos);
@@ -327,6 +335,7 @@ public final class FeedStore {
         }
         channel.name = name;
         channel.videos = videos;
+        channel.hasBaseline = true;
     }
 
     static String channelTarget(String input) {
