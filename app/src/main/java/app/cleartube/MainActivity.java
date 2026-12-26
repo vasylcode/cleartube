@@ -28,7 +28,7 @@ public final class MainActivity extends Activity {
     private HorizontalScrollView horizontal;
     private ProgressBar progress;
     private Button refresh, add, bell;
-    private TextView badge, caughtUp;
+    private TextView caughtUp;
     private GridView grid;
     private final PendingAdapter adapter = new PendingAdapter();
     private List<NewVideos.Item> pending = new ArrayList<>();
@@ -63,20 +63,8 @@ public final class MainActivity extends Activity {
         title.setTypeface(null, Typeface.BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, dp(56), 1));
         newOnly = getPreferences(MODE_PRIVATE).getBoolean("newOnly", false);
-        FrameLayout toggle = new FrameLayout(this);
         bell = icon(R.drawable.ic_new_videos, "New videos");
-        toggle.addView(bell, new FrameLayout.LayoutParams(-1, -1));
-        badge = label("", 10);
-        badge.setGravity(Gravity.CENTER);
-        badge.setTextColor(0xFF10291E);
-        badge.setPadding(dp(4), 0, dp(4), 0);
-        badge.setMinWidth(dp(17));
-        GradientDrawable pill = new GradientDrawable();
-        pill.setCornerRadius(dp(9));
-        pill.setColor(0xFFA7E8CB);
-        badge.setBackground(pill);
-        toggle.addView(badge, new FrameLayout.LayoutParams(-2, dp(17), Gravity.TOP | Gravity.END));
-        header.addView(toggle, iconLayout());
+        header.addView(bell, iconLayout());
         updateBell();
         bell.setOnClickListener(v -> {
             newOnly = !newOnly;
@@ -220,17 +208,13 @@ public final class MainActivity extends Activity {
                 pending = items;
                 if (!updateCards(previous, labels)) renderHome(labels);
             }
-            updateBell();
             if (manager != null && manager.isShowing()) renderManager();
         });
     }
 
     private void updateBell() {
-        int count = pending.size();
-        badge.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
-        badge.setText(count > 99 ? "99+" : Integer.toString(count));
         bell.setSelected(newOnly);
-        bell.setContentDescription("New videos, " + (newOnly ? "on" : "off") + ", " + count + " pending");
+        bell.setContentDescription("New videos, " + (newOnly ? "on" : "off"));
         style(bell, bell.hasFocus());
     }
 
@@ -267,7 +251,6 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 if (newOnly) showGrid(items); else pending = items;
-                updateBell();
             });
             try { store.save(data); }
             catch (Exception e) { message("Could not save new videos."); }
