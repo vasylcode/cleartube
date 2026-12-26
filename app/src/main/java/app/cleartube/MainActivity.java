@@ -144,7 +144,12 @@ public final class MainActivity extends Activity {
         bell.setOnKeyListener(headerDown);
         refresh.setOnKeyListener(headerDown);
         add.setOnKeyListener(headerDown);
-        setContentView(root);
+        FrameLayout screen = new FrameLayout(this);
+        screen.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        ProgressBar startup = new ProgressBar(this);
+        startup.setContentDescription("Loading videos");
+        screen.addView(startup, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER));
+        setContentView(screen);
         root.getViewTreeObserver().addOnScrollChangedListener(() -> viewportChanged = true);
         root.getViewTreeObserver().addOnGlobalLayoutListener(() -> viewportChanged = true);
         root.getViewTreeObserver().addOnPreDrawListener(() -> {
@@ -154,14 +159,30 @@ public final class MainActivity extends Activity {
             }
             return true;
         });
-        worker.execute(() -> {
-            try {
-                data = store.load();
-                lastRefresh = getPreferences(MODE_PRIVATE).getLong("lastRefresh", 0);
+        // Let the loading indicator draw before building the first set of cards.
+        root.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                root.getViewTreeObserver().removeOnPreDrawListener(this);
+                worker.execute(() -> loadHome(screen, startup));
+                return true;
             }
-            catch (Exception e) { cacheFailed = true; message("Cache could not be read. Restart after checking app storage; it has not been overwritten."); }
-            publish();
-            runOnUiThread(() -> { loaded = true; refreshAll(false); });
+        });
+    }
+
+    private void loadHome(FrameLayout screen, ProgressBar startup) {
+        try {
+            data = store.load();
+            lastRefresh = getPreferences(MODE_PRIVATE).getLong("lastRefresh", 0);
+        } catch (Exception e) {
+            cacheFailed = true;
+            message("Cache could not be read. Restart after checking app storage; it has not been overwritten.");
+        }
+        publish();
+        runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            screen.removeView(startup);
+            loaded = true;
+            refreshAll(false);
         });
     }
 
