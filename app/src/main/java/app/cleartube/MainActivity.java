@@ -37,6 +37,7 @@ public final class MainActivity extends Activity {
     private EditText input;
     private Button submit;
     private AlertDialog manager;
+    private ShareDialog sharing;
     private final List<List<View>> cards = new ArrayList<>();
     private Thumbnails thumbnails;
     private String selectedChannel = "";
@@ -84,6 +85,16 @@ public final class MainActivity extends Activity {
             }
             bell.requestFocus();
         });
+        Button share = icon(R.drawable.ic_share, "Play from phone");
+        share.setOnClickListener(v -> {
+            sharing = new ShareDialog(this, this::openVideo);
+            sharing.setOnDismissListener(d -> {
+                if (sharing == d) sharing = null;
+                share.requestFocus();
+            });
+            sharing.show();
+        });
+        header.addView(share, iconLayout());
         refresh = icon(R.drawable.ic_refresh, "Refresh all channels");
         refresh.setContentDescription("Refresh all channels");
         refresh.setOnClickListener(v -> refreshAll(true));
@@ -130,6 +141,7 @@ public final class MainActivity extends Activity {
             return true;
         };
         bell.setOnKeyListener(headerDown);
+        share.setOnKeyListener(headerDown);
         refresh.setOnKeyListener(headerDown);
         add.setOnKeyListener(headerDown);
         FrameLayout screen = new FrameLayout(this);
@@ -177,6 +189,11 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         if (loaded) refreshAll(false);
+    }
+
+    @Override protected void onPause() {
+        if (sharing != null) sharing.dismiss();
+        super.onPause();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -244,9 +261,13 @@ public final class MainActivity extends Activity {
     }
 
     private void openVideo(FeedStore.Video video) {
-        startActivity(new Intent(this, PlayerActivity.class).putExtra("video", video.id));
+        openVideo(video.id);
+    }
+
+    private void openVideo(String id) {
+        startActivity(new Intent(this, PlayerActivity.class).putExtra("video", id));
         worker.execute(() -> {
-            if (!NewVideos.opened(data, video.id)) return;
+            if (!NewVideos.opened(data, id)) return;
             List<NewVideos.Item> items = NewVideos.collect(data);
             runOnUiThread(() -> {
                 if (isDestroyed()) return;

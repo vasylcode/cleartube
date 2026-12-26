@@ -7,8 +7,8 @@ android {
         applicationId 'app.cleartube'
         minSdk 26
         targetSdk 35
-        versionCode 8
-        versionName '0.4.2'
+        versionCode 9
+        versionName '0.5.0'
     }
     buildTypes { release { minifyEnabled true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt') } }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
@@ -22,6 +22,7 @@ tasks.register('liveSmoke', JavaExec) {
 }
 
 dependencies {
+    testImplementation 'com.google.zxing:core:3.5.3'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
     testImplementation 'net.sf.kxml:kxml2:2.3.0'
